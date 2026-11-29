@@ -1347,9 +1347,11 @@ module SupportDesk
         was = [ requester_type, requester_id ]
         lock_conversation!
         reseat_requester!(was, from, to)
-        update!(requester: to, requester_role: to.class.support_desk_requester_options[:as],
-                opened_by: (opened_by_requester? && opened_by_id.present? ? to : opened_by),
-                cardinality_key: transferred_cardinality_key(to))
+        attributes = { requester: to, requester_role: to.class.support_desk_requester_options[:as],
+                       cardinality_key: transferred_cardinality_key(to) }
+        # A case they opened is still a case its requester opened.
+        attributes[:opened_by] = to if opened_by_requester? && opened_by_id.present?
+        update!(attributes)
         { "from" => "#{was.first}:#{was.last}", "to" => SupportDesk.actor_key(to) }
       end
       return self unless event
@@ -2005,6 +2007,9 @@ module SupportDesk
         seat.reseat!(to)
       elsif !conversation.participant?(to)
         conversation.participants.create!(messager: to)
+        # What `reseat!` does for a seat that still exists: the direct key
+        # is the pair's, so it follows the new pair.
+        conversation.reindex_direct_key!
       end
       conversation.messages.where(sender_type: was.first, sender_id: was.last)
                   .update_all(sender_type: to.class.polymorphic_name, sender_id: to.id)
