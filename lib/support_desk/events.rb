@@ -55,10 +55,18 @@ module SupportDesk
     #
     # Call it outside a transaction: a reader holding a transaction id holds
     # the horizon back with it.
-    def self.replay(horizon:, resume: nil, batch_size: 500, &block)
+    #
+    # `owner:` reads one owner's desks only (`owner: nil`, the desks with no
+    # owner): the rows are filtered in the query, so a reader per customer
+    # keeps its own horizon and never pages through anybody else's range.
+    # The horizon it returns is the same transaction id either way. Left
+    # unsaid, every row is read, as before.
+    #
+    #   SupportDesk::Events.replay(horizon: checkpoint.horizon, owner: account) { |row| … }
+    def self.replay(horizon:, resume: nil, batch_size: 500, owner: Replay::EVERY_OWNER, &block)
       raise ArgumentError, "SupportDesk::Events.replay needs a block" unless block
 
-      Replay.new(horizon: horizon, resume: resume, batch_size: batch_size).each_row(&block)
+      Replay.new(horizon: horizon, resume: resume, batch_size: batch_size, owner: owner).each_row(&block)
     end
 
     # The catalogue. Keys are event names; values document the arguments
