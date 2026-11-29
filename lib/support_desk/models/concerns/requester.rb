@@ -18,15 +18,29 @@ module SupportDesk
   module Requester
     extend ActiveSupport::Concern
 
-    included do
-      class_attribute :support_desk_requester_options, instance_writer: false,
-                                                       default: { desk: :default, as: nil, if: nil }.freeze
+    # What `has_support_tickets dependent:` takes. A case is the desk's
+    # record of work done — who answered, how fast, what was said — so the
+    # default refuses to delete somebody who has any. `:destroy` is erasure,
+    # for a guest class whose rows are pruned: the cases, their timelines and
+    # their conversations go with the record.
+    DEPENDENT_MODES = %i[restrict_with_error restrict_with_exception destroy].freeze
 
+    included do
+      dependent = instance_variable_get(:@support_tickets_dependent) || :restrict_with_error
+
+      class_attribute :support_desk_requester_options,
+                      instance_writer: false,
+                      default: { desk: :default, as: nil, if: nil, dependent: :restrict_with_error }.freeze
+
+      # `:destroy` is ours rather than the association's: a case takes its
+      # conversation with it, which `Ticket#destroy` alone does not.
       has_many :support_tickets,
                class_name: "SupportDesk::Ticket",
                as: :requester,
                inverse_of: :requester,
-               dependent: :restrict_with_error
+               dependent: (dependent unless dependent == :destroy)
+
+      before_destroy :destroy_support_tickets!, prepend: true if dependent == :destroy
     end
 
     class_methods do
@@ -87,6 +101,24 @@ module SupportDesk
     # what they don't.
     def support_context = {}
 
+    # Give every case this record has to +other+: the guest who signed up,
+    # the visitor who turned out to be a customer you already know.
+    #
+    #   visitor.transfer_support_tickets_to!(user)
+    #
+    # Each case goes through `Ticket#change_requester!` — its seat in the
+    # conversation, what they wrote, and one `requester_changed` event — in
+    # one transaction: all of them move, or none. Open cases stay open and
+    # closed ones closed; nothing is merged into a case +other+ already has.
+    # `by:` is who is doing it (`:system` unless you say). Returns the cases.
+    def transfer_support_tickets_to!(other, by: :system)
+      moved = SupportDesk::Ticket.transaction do
+        support_tickets.oldest_first.to_a.each { |ticket| ticket.change_requester!(to: other, by: by) }
+      end
+      support_tickets.reset
+      moved
+    end
+
     # True when any of this requester's open tickets is waiting on the desk
     # — on the current owner's desks, like everything a requester sees.
     def awaiting_support_reply?
@@ -104,6 +136,19 @@ module SupportDesk
       return 0 if conversation_ids.empty?
 
       Chats::Conversation.unread_counts_for(self, conversation_ids).values.sum
+    end
+
+    private
+
+    # `has_support_tickets dependent: :destroy`: every case this record
+    # has, with its timeline, its assignments, its proposals — and the
+    # conversation behind it, which is the part that holds what they said.
+    def destroy_support_tickets!
+      support_tickets.find_each do |ticket|
+        conversation = ticket.conversation
+        ticket.destroy!
+        conversation&.destroy!
+      end
     end
   end
 end

@@ -23,12 +23,32 @@ module SupportDesk
     # console can tell two kinds of requester apart; `if:` is the per-record
     # check for "may this person ask for help — and be written to — right
     # now" (`if: :kept?` for a host with soft-deleted accounts).
-    def has_support_tickets(desk: :default, as: nil, **options)
-      condition = Macros.condition!(options, macro: "has_support_tickets", known: ":if, :desk, :as")
+    #
+    # Any number of models may declare it: `config.requester_class` is the
+    # one the engine's screens are for, not the only one that can ask. A
+    # guest — a website visitor, somebody known only by an address — is a
+    # second class with the same macro (see "Guests" in the README).
+    #
+    # `dependent:` is what destroying the record does to its cases:
+    # `:restrict_with_error` (the default: it is refused while they have
+    # any), `:restrict_with_exception`, or `:destroy` (the cases go with it,
+    # transcripts included — erasure, for a guest class whose rows are pruned).
+    def has_support_tickets(desk: :default, as: nil, dependent: :restrict_with_error, **options)
+      condition = Macros.condition!(options, macro: "has_support_tickets", known: ":if, :desk, :as, :dependent")
+      unless SupportDesk::Requester::DEPENDENT_MODES.include?(dependent)
+        raise ConfigurationError,
+              "has_support_tickets dependent: must be one of " \
+              "#{SupportDesk::Requester::DEPENDENT_MODES.map(&:inspect).join(", ")}, got #{dependent.inspect}. " \
+              "A case can't outlive its requester's row (the column is NOT NULL, and a dangling id could be " \
+              "reused): to keep the cases and forget the person, blank the row and let `if:` say no."
+      end
 
+      # Read by the concern's `included` block, which declares the association once.
+      @support_tickets_dependent = dependent
       include SupportDesk::Requester
 
-      self.support_desk_requester_options = { desk: desk.to_sym, as: as&.to_s, if: condition }.freeze
+      self.support_desk_requester_options = { desk: desk.to_sym, as: as&.to_s, if: condition,
+                                              dependent: dependent }.freeze
       SupportDesk.register_requester(self)
     end
 

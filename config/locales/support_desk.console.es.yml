@@ -114,6 +114,7 @@ es:
           reopened: "Reabierto"
           topic_changed: "Cambio de tema"
           subject_attached: "Asunto vinculado"
+          requester_changed: "Cambio de solicitante"
           note: "Nota interna"
       actions:
         back: "Volver a la cola"

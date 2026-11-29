@@ -368,12 +368,28 @@ module SupportDesk
       # What a requester writing into a closed ticket does: :reopen_on_reply
       # (the ticket comes back) or :locked (the composer is replaced by a
       # notice).
+      #
+      # Or a callable given the ticket and returning one of the two, for a
+      # desk that treats cases differently — a website visitor's chat that
+      # starts afresh, a customer's case that comes back:
+      #
+      #   config.closed_tickets = ->(ticket) { ticket.requester.is_a?(Visitor) ? :locked : :reopen_on_reply }
+      #
+      # This reader returns the setting as it was written (so, possibly, the
+      # callable). What it means for one case is #closed_tickets_for, which
+      # is what the gem reads everywhere.
       def closed_tickets = read(:closed_tickets)
 
       # Set it, validating on assignment (see the reader above).
       def closed_tickets=(value)
-        @settings[:closed_tickets] = ensure_one_of(value, CLOSED_TICKET_MODES, "closed_tickets")
+        @settings[:closed_tickets] = ensure_one_of_or_callable(value, CLOSED_TICKET_MODES, "closed_tickets")
       end
+
+      # The closed-ticket rule for THIS ticket: the setting, or what its
+      # callable answers for the ticket. Always one of CLOSED_TICKET_MODES —
+      # a callable that answers anything else is a ConfigurationError, said
+      # where it happens.
+      def closed_tickets_for(ticket) = mode_for(ticket, :closed_tickets, CLOSED_TICKET_MODES)
 
       # The answer promise: the SLA breach threshold AND the "normalmente en
       # menos de 24 h" line the requester is shown. One setting, one truth.
@@ -458,13 +474,34 @@ module SupportDesk
         @settings[:routing] = strategy
       end
 
-      # Whether agent replies are also emailed to the requester (0.2).
+      # Whether the desk's replies are also emailed to the requester:
+      # :always, :when_away or :never. The gem sends no mail itself: this is
+      # the desk's stated intent, which the host's mirror (or the email
+      # channel, when it ships) reads.
+      #
+      # Or a callable given the ticket and returning one of the three, for
+      # the requester a blanket rule is wrong for — `:always` must not mail
+      # an address a website visitor typed and nobody verified:
+      #
+      #   config.mirror_replies_by_email = lambda do |ticket|
+      #     next :always unless ticket.requester.is_a?(Visitor)
+      #     ticket.requester_channel == :email ? :always : :never
+      #   end
+      #
+      # This reader returns the setting as it was written. What it means for
+      # one case is Ticket#mirror_replies_by_email.
       def mirror_replies_by_email = read(:mirror_replies_by_email)
 
       # Set it, validating on assignment (see the reader above).
       def mirror_replies_by_email=(value)
-        @settings[:mirror_replies_by_email] = ensure_one_of(value, MIRROR_MODES, "mirror_replies_by_email")
+        @settings[:mirror_replies_by_email] =
+          ensure_one_of_or_callable(value, MIRROR_MODES, "mirror_replies_by_email")
       end
+
+      # The mirror rule for THIS ticket: the setting, or what its callable
+      # answers for the ticket. Always one of MIRROR_MODES. (Whether there is
+      # anybody to mail at all is Ticket#mirror_replies_by_email's question.)
+      def mirror_replies_by_email_for(ticket) = mode_for(ticket, :mirror_replies_by_email, MIRROR_MODES)
 
       # Close a ticket that has been awaiting the requester this long (0.2).
       def auto_close_after = duration(read(:auto_close_after))
@@ -577,6 +614,23 @@ module SupportDesk
         end
 
         symbol
+      end
+
+      # A mode, or a callable that will be asked for one per ticket (and is
+      # held to the same list when it answers — see #mode_for).
+      def ensure_one_of_or_callable(value, allowed, name)
+        return value if value.respond_to?(:call)
+
+        ensure_one_of(value, allowed, name)
+      end
+
+      # A per-ticket setting, resolved: the mode itself, or the callable's
+      # answer for +ticket+, checked against the same list the setter uses.
+      def mode_for(ticket, name, allowed)
+        value = read(name)
+        return value unless value.respond_to?(:call)
+
+        ensure_one_of(value.call(ticket), allowed, "a #{name} block's answer")
       end
 
       def ensure_duration(value, name)

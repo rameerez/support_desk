@@ -330,7 +330,7 @@ module SupportDesk
 
         event = nil
         with_lock(requires_new: true) do
-          reopen!(by: actor, request: request) if closed? && desk_config.closed_tickets == :reopen_on_reply
+          reopen!(by: actor, request: request) if closed? && reopens_on_reply?
           ensure_writable!
           event, = flag_human_required!(actor: actor, kind: :human_requested, reason: "requester_request",
                                         summary: nil, line: :human_requested_line, request: request)

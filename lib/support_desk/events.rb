@@ -74,6 +74,7 @@ module SupportDesk
       ticket_reopened: "ticket, by:",
       ticket_topic_changed: "ticket, from:, to:, by:",
       subject_attached: "ticket, subject, by:",
+      requester_changed: "ticket, from:, to:, by:",
       note_added: "ticket, event",
       # The assistants (0.3). `assistant_turn` is the one a harness
       # subscribes to: everything else is something to notify a human about.

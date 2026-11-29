@@ -813,8 +813,35 @@ module SupportDesk
     # only new messages stop. `open!` alone could not do this, because the
     # account can be closed long after the case was opened.
     def chat_locked?
-      requester_unavailable? || (closed? && desk_config.closed_tickets == :locked)
+      requester_unavailable? || (closed? && !reopens_on_reply?)
     end
+
+    # Whether a requester writing into this case once it is closed brings it
+    # back: the desk's `closed_tickets`, asked about THIS ticket — the
+    # setting may be a callable that treats one requester's cases
+    # differently from another's (see DeskConfiguration#closed_tickets).
+    # False means the case stays closed and their next word is a new case.
+    def reopens_on_reply? = desk_config.closed_tickets_for(self) == :reopen_on_reply
+
+    # Whether the desk's replies on this case should also be emailed to the
+    # requester: :always, :when_away or :never — the desk's
+    # `mirror_replies_by_email`, asked about THIS ticket, and :never
+    # whenever there is no address to send to (a guest who never left one, a
+    # requester class with no `email` at all, a requester who is gone).
+    #
+    # The gem sends no mail. This is the answer a host's mirror reads before
+    # it does, so the one place that says "not this person" is the desk's
+    # configuration and not a branch in every connector.
+    def mirror_replies_by_email
+      return :never if requester_email.blank?
+
+      desk_config.mirror_replies_by_email_for(self)
+    end
+
+    # The address the requester can be mailed at, or nil: their `email`,
+    # when their class has one and it is not blank. A requester does not
+    # have to have one (see "Guests" in the README).
+    def requester_email = requester.try(:email).presence
 
     # The reasons in the same order the refusal takes them, so the notice
     # under a composer and the error behind it never tell different stories.
@@ -1281,6 +1308,53 @@ module SupportDesk
       return self unless event
 
       SupportDesk.emit_after_commit(:subject_attached, self, record, by: actor)
+      self
+    end
+
+    # Give the case to somebody else on the requester's side: the guest who
+    # signed up, the visitor who turned out to be a customer the app already
+    # knows. Usually called for all of somebody's cases at once, as
+    # `visitor.transfer_support_tickets_to!(user)`.
+    #
+    # The case stays one case: its reference, its status, its clocks, its
+    # timeline and its conversation. Three things change, in one transaction.
+    # The requester's seat in the conversation is handed over (chats'
+    # `Participant#reseat!`, read horizon and all). What the old requester
+    # wrote becomes the new one's: a case has one requester, and a transcript
+    # whose customer side belongs to nobody on the case can't say who is
+    # waiting for whom. And one `requester_changed` event says who it was —
+    # the only place that still does.
+    #
+    # +to+ must be an eligible requester (`has_support_tickets`, a chats
+    # messager) who is not already in the conversation. When they already
+    # have an open case about the same thing on this desk, both stay open:
+    # nothing is merged or discarded.
+    def change_requester!(to:, by: nil, request: nil)
+      actor = resolve_actor(by)
+      ensure_agent!(actor)
+      # Whose case this is decides what may be done on it, like its topic
+      # and its subject: not something a machine gets to say.
+      if SupportDesk.ai_actor?(actor)
+        raise AssistantNotAllowed.new(assistant_policy(resolve_assistant!(actor)), verb: :triage)
+      end
+      self.class.ensure_requester!(to)
+
+      from = nil
+      event = write_transition!(:requester_changed, actor: actor, request: request) do
+        next false if self.class.same_actor?(to, requester)
+
+        from = requester
+        was = [ requester_type, requester_id ]
+        lock_conversation!
+        reseat_requester!(was, from, to)
+        update!(requester: to, requester_role: to.class.support_desk_requester_options[:as],
+                opened_by: (opened_by_requester? && opened_by_id.present? ? to : opened_by),
+                cardinality_key: transferred_cardinality_key(to))
+        { "from" => "#{was.first}:#{was.last}", "to" => SupportDesk.actor_key(to) }
+      end
+      return self unless event
+
+      SupportDesk.emit_after_commit(:requester_changed, self, from: from, to: to, by: actor)
       self
     end
 
@@ -1799,7 +1873,7 @@ module SupportDesk
         # The pointer the turn's reconciliation reads: which requester
         # message the clocks are standing on, by id and not only by time.
         attributes[:last_requester_message_id] = message.id if after_requester_watermark?(message)
-        if closed? && message.created_at > closed_at && desk_config.closed_tickets == :reopen_on_reply
+        if closed? && message.created_at > closed_at && reopens_on_reply?
           # Read before the merge below clears it — see #reopen!.
           closed_by_assistant = closed_by_type == SupportDesk::Assistant.polymorphic_name
           attributes.merge!(status: "open", closed_at: nil, closed_by: nil,
@@ -1917,6 +1991,35 @@ module SupportDesk
       return if opened_by_type.nil? == opened_by_id.nil?
 
       errors.add(:opened_by, "needs both a type and an id, or neither")
+    end
+
+    # The conversation's side of #change_requester!: the seat, then the
+    # messages. `was` is the stored identity, so a requester whose row is
+    # already gone (their seat went with it, chats cleared their name from
+    # what they wrote) still hands over whatever is left.
+    def reseat_requester!(was, from, to)
+      return if conversation.nil?
+
+      seat = from && conversation.participant_for(from)
+      if seat
+        seat.reseat!(to)
+      elsif !conversation.participant?(to)
+        conversation.participants.create!(messager: to)
+      end
+      conversation.messages.where(sender_type: was.first, sender_id: was.last)
+                  .update_all(sender_type: to.class.polymorphic_name, sender_id: to.id)
+    rescue Chats::NotAllowedError => e
+      raise NotAllowed, "ticket #{reference} can't be given to #{to.class}##{to.id}: #{e.message}"
+    end
+
+    # The key the "one open ticket about this" index reads, once the case is
+    # +to+'s. Unchanged unless they already have an open case under it on
+    # this desk — then a key of its own, exactly as a reopened case gets
+    # one, so both stay open and neither is merged into the other.
+    def transferred_cardinality_key(to)
+      taken = self.class.not_closed.where(requester: to, desk: desk, cardinality_key: cardinality_key)
+                  .where.not(id: id).exists?
+      taken ? "transferred:#{id}" : cardinality_key
     end
 
     # What "one open ticket about this" means for this ticket, recomputed
