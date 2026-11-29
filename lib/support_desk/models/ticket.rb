@@ -30,7 +30,13 @@ module SupportDesk
 
     STATUSES = %w[open snoozed closed].freeze
     AWAITING_STATES = %w[agent requester none].freeze
-    CHANNELS = %i[in_app email intercom api].freeze
+    # How a case can come in. `:in_app` is the product's own screens (the
+    # wizard, the launcher, the chats inbox); `:chat` is a website chat with
+    # a visitor who may be nobody the app knows yet (see "Guests" in the
+    # README); `:email`, `:intercom` and `:api` are what a connector or an
+    # importer stamps. The gem delivers through none of them but chats: a
+    # channel is provenance, said once on the case and once on each message.
+    CHANNELS = %i[in_app chat email intercom api].freeze
 
     # Crockford base32: no I, L, O or U, so a reference read aloud down a
     # phone line or typed from a screenshot can't come back wrong.
@@ -249,11 +255,19 @@ module SupportDesk
       #
       # `disclosure:` (the assistant opening only) is how her first message
       # discloses her, as on `respond!`.
+      #
+      # `metadata:` is the CASE's. The message this call posts takes its own
+      # provenance: `message_metadata:` rides on it (as `metadata:` does on
+      # #post_requester_message! and #post_agent_message!; under "host" when
+      # the assistant writes it, as on `respond!`) and `message_at:` is when
+      # it was written, for history brought over with its original times.
       def open!(requester:, message: nil, about: nil, topic: nil, files: [], via: :in_app,
-                desk: nil, requester_role: nil, title: nil, metadata: {}, by: nil, request: nil, disclosure: nil)
+                desk: nil, requester_role: nil, title: nil, metadata: {}, by: nil, request: nil, disclosure: nil,
+                message_metadata: {}, message_at: nil)
         open_or_reply!(requester: requester, message: message, about: about, topic: topic, files: files,
                        via: via, desk: desk, requester_role: requester_role, title: title,
-                       metadata: metadata, by: by, request: request, disclosure: disclosure)
+                       metadata: metadata, by: by, request: request, disclosure: disclosure,
+                       message_metadata: message_metadata, message_at: message_at)
       end
 
       # `open!`, plus the console's authorization seam. `authorize_reuse` is
@@ -265,7 +279,7 @@ module SupportDesk
       # call.
       def open_or_reply!(requester:, message: nil, about: nil, topic: nil, files: [], via: :in_app,
                          desk: nil, requester_role: nil, title: nil, metadata: {}, by: nil, request: nil,
-                         authorize_reuse: nil, disclosure: nil) # :nodoc:
+                         authorize_reuse: nil, disclosure: nil, message_metadata: {}, message_at: nil) # :nodoc:
         ensure_requester!(requester)
         desk ||= SupportDesk.desk
         opener = by.nil? ? requester : by
@@ -291,9 +305,11 @@ module SupportDesk
         # transaction is not enough: a caller who rescues our failure and
         # commits its own would keep the ticket, the seat and the conversation
         # and lose only the message that was supposed to justify them.
+        provenance = { metadata: message_metadata, at: message_at }
         transaction(requires_new: true) do
           next reply_into!(existing, message, files: files, by: opener, by_support: by_support,
-                           request: request, authorize_reuse: authorize_reuse, via: via, disclosure: disclosure) if existing
+                           request: request, authorize_reuse: authorize_reuse, via: via, disclosure: disclosure,
+                           **provenance) if existing
 
           created, inserted = insert_ticket!(
             requester: requester, desk: desk, node: node, about: about, via: via, opened_by: opener,
@@ -305,14 +321,16 @@ module SupportDesk
           # the case. Not the assignment, not the message count, not
           # `previously_new_record?` — the update two lines down resets it.
           if inserted
-            post_opening!(created, message, files: files, by: opener, by_support: by_support, disclosure: disclosure)
+            post_opening!(created, message, files: files, by: opener, by_support: by_support, disclosure: disclosure,
+                                            **provenance)
             SupportDesk.emit_after_commit(:ticket_opened, created)
             created
           else
             # Somebody else's INSERT won by a millisecond. Theirs is the case
             # that exists, so this is a reply into it, policy and all.
             reply_into!(created, message, files: files, by: opener, by_support: by_support,
-                        request: request, authorize_reuse: authorize_reuse, via: via, disclosure: disclosure)
+                        request: request, authorize_reuse: authorize_reuse, via: via, disclosure: disclosure,
+                        **provenance)
           end
         end
       end
@@ -653,20 +671,21 @@ module SupportDesk
       # already true and the caller needs no reload. chats' after-commit
       # subscriber then finds the message already registered and does
       # nothing.
-      def post_opening!(ticket, message, files:, by:, by_support:, disclosure: nil)
+      def post_opening!(ticket, message, files:, by:, by_support:, disclosure: nil, metadata: {}, at: nil)
         notices = [ post_opening_line!(ticket) ]
 
         posted = if by_support && SupportDesk.ai_actor?(by)
           shown = by.disclosure_as(disclosure)
           notices << ticket.send(:post_disclosure_notice!, by, shown) if shown.notice?
-          ticket.send(:post_assistant_opening!, message, files: files, assistant: by, disclosure: shown)
+          ticket.send(:post_assistant_opening!, message, files: files, assistant: by, disclosure: shown,
+                                                         metadata: metadata, at: at)
         elsif by_support
           # Never the inbound "no message, hand the ticket back" shortcut: a
           # desk that writes first with nothing to say is a chats validation
           # error, and this whole transaction goes with it.
-          ticket.post_agent_message!(message, files: files, by: by)
+          ticket.post_agent_message!(message, files: files, by: by, metadata: metadata, at: at)
         elsif message.present? || files.present?
-          ticket.post_requester_message!(message, files: files, via: ticket.opened_via)
+          ticket.post_requester_message!(message, files: files, via: ticket.opened_via, metadata: metadata, at: at)
         end
 
         ticket.send(:record_registration!, posted) if posted
@@ -749,12 +768,14 @@ module SupportDesk
       # through here, so an existing case is answered under its row lock,
       # under the desk's reply policy, with the console's authorization hook
       # running before any of it.
-      def reply_into!(ticket, message, files:, by:, by_support:, request:, authorize_reuse:, via:, disclosure: nil)
+      def reply_into!(ticket, message, files:, by:, by_support:, request:, authorize_reuse:, via:, disclosure: nil,
+                      metadata: {}, at: nil)
         if by_support
           # Only this private outreach path supplies the current turn internally.
           # Public replies must present the token their harness observed.
           ticket.send(:reply_under_lock!, message, by: by, files: files, request: request,
-                                                   authorize: authorize_reuse, outreach: true, disclosure: disclosure)
+                                                   authorize: authorize_reuse, outreach: true, disclosure: disclosure,
+                                                   metadata: metadata.to_h, at: at)
         else
           ticket.with_lock(requires_new: true) do
             authorize_reuse&.call(ticket)
@@ -762,7 +783,7 @@ module SupportDesk
             # the old API's "hand it back": supported, and it writes nothing.
             next if message.blank? && files.blank?
 
-            posted = ticket.post_requester_message!(message, files: files, via: via)
+            posted = ticket.post_requester_message!(message, files: files, via: via, metadata: metadata, at: at)
             ticket.send(:record_registration!, posted)
           end
         end
@@ -906,9 +927,26 @@ module SupportDesk
       super&.to_sym
     end
 
-    # Every channel the case can be answered through. 0.1 ships in-app
-    # only; the email channel adds to this list in 0.2.
+    # The channels of this case, as a list: today, the one it was opened
+    # through. A case does not keep a list of channels added later (the
+    # `channel_added` event kind is reserved for that); which channel the
+    # requester is writing through NOW is #requester_channel, read from
+    # their messages.
     def channels = [ opened_via ].compact
+
+    # The channel the requester last wrote through: their latest message's
+    # `via` stamp (`:in_app` for a message with none, which is what no stamp
+    # means), or the channel the case was opened through while they have
+    # written nothing. What a connector asks before deciding where an answer
+    # goes — a visitor who started in a website chat and then answered by
+    # mail is, from that message on, somebody who writes by mail.
+    def requester_channel
+      last = conversation&.messages&.where(sender_type: requester_type, sender_id: requester_id)
+                         &.reorder(created_at: :desc, id: :desc)&.first
+      return opened_via if last.nil?
+
+      last.metadata.to_h.dig("support_desk", "via")&.to_sym || :in_app
+    end
 
     # "in app · email" — the channels, in the reader's language.
     def channels_summary
@@ -1396,6 +1434,8 @@ module SupportDesk
     # what an inbound channel, an importer or a connector replays:
     #
     #   ticket.post_requester_message!("Sigue sin llegar", via: :email, external_id: "<CAF…@mail.gmail.com>")
+    #   ticket.post_requester_message!("Hola", via: :chat, external_id: frame_id, metadata: { "widget" => { "page" => url } })
+    #   ticket.post_requester_message!(body, via: :email, at: mail.date, author: copied_colleague)
     #
     # `via:` and `external_id:` are provenance. They ride on the message as
     # `metadata["support_desk"]`, so a transcript can say which channel each
@@ -1403,31 +1443,37 @@ module SupportDesk
     # brought over from the one it has not. `:in_app` is where every message
     # comes from unless somebody says otherwise, so it is never stamped.
     #
+    # `metadata:` is whatever else the channel knows about the message,
+    # merged into the message's own (string keys; `via:` and `external_id:`
+    # win inside "support_desk"). `at:` is when it was written, for history
+    # brought over with its original times — the clocks read it like any
+    # other message's. `author:` signs a message somebody else wrote on the
+    # requester's side of the thread (a colleague they copied on a mail):
+    # the requester stays the sender, which is what makes it theirs.
+    #
     # Folded into the clocks like any other requester message — by the chats
     # subscriber, after commit. Returns the Chats::Message.
-    def post_requester_message!(body, files: [], via: nil, external_id: nil)
+    def post_requester_message!(body, files: [], via: nil, external_id: nil, metadata: {}, at: nil, author: nil)
       provenance = { "via" => (via.to_s unless via.nil? || via.to_sym == :in_app),
                      "external_id" => external_id&.to_s }.compact
-      return requester.message!(conversation, body, files: files) if provenance.empty?
+      metadata = metadata.to_h.deep_stringify_keys
+      provenance = metadata["support_desk"].to_h.merge(provenance)
+      metadata = metadata.merge("support_desk" => provenance).compact_blank
+      return requester.message!(conversation, body, files: files) if metadata.empty? && at.nil? && author.nil?
 
-      # chats' `message!` takes no metadata; the validations are the same.
-      attributes = { sender: requester, body: body, metadata: { "support_desk" => provenance } }
-      attributes[:files] = files if files.present?
-      conversation.messages.create!(**attributes)
+      create_message!(sender: requester, author: author, body: body, files: files, metadata: metadata, at: at)
     end
 
     # Post a message as the DESK, signed by the agent who wrote it — every
     # answer, and the desk's first word when it writes first. One place knows
     # "the desk sends, the human signs".
     # `metadata:` is the provenance a message carries: who drafted it, what
-    # policy allowed it, what the machine declared about it. Posted through
-    # `messages.create!` rather than `desk.message!` for one reason only —
-    # chats' sugar takes no metadata, and the validations are the same.
-    def post_agent_message!(body, files: [], by:, metadata: {}) # :nodoc:
-      attributes = { sender: desk, body: body, author: by }
-      attributes[:files] = files if files.present?
-      attributes[:metadata] = metadata if metadata.present?
-      conversation.messages.create!(**attributes)
+    # policy allowed it, what the machine declared about it — or, from a
+    # connector replaying an answer that was given somewhere else, the same
+    # `"support_desk" => { "via" => …, "external_id" => … }` a requester's
+    # message gets. `at:` is when it was written, for imported history.
+    def post_agent_message!(body, files: [], by:, metadata: {}, at: nil) # :nodoc:
+      create_message!(sender: desk, author: by, body: body, files: files, metadata: metadata.to_h, at: at)
     end
 
     def inspect
@@ -1436,6 +1482,22 @@ module SupportDesk
     end
 
     private
+
+    # One message in this case's conversation, with what chats' own
+    # `message!` cannot carry yet.
+    #
+    # SEAM (chats): `Messager#message!` takes no `metadata:` (nor a time) as
+    # of chats 0.7.2, so this writes through `messages.create!` — the same
+    # validations, the same callbacks. When a released chats takes them, this
+    # is the one method that changes.
+    def create_message!(sender:, body:, author: nil, files: [], metadata: {}, at: nil)
+      attributes = { sender: sender, body: body }
+      attributes[:author] = author if author
+      attributes[:files] = files if files.present?
+      attributes[:metadata] = metadata if metadata.present?
+      attributes[:created_at] = attributes[:updated_at] = at if at
+      conversation.messages.create!(**attributes)
+    end
 
     def waiting_description
       return "" unless waiting_for
@@ -1547,7 +1609,8 @@ module SupportDesk
     # `authorize:` is the console's hook (see Ticket.open_or_reply!): it runs
     # under this lock, before any policy side effect, and a raise there rolls
     # the whole thing back.
-    def reply_under_lock!(body, by:, files:, request:, authorize: nil, metadata: {}, turn: nil, outreach: false, disclosure: nil)
+    def reply_under_lock!(body, by:, files:, request:, authorize: nil, metadata: {}, turn: nil, outreach: false,
+                          disclosure: nil, at: nil)
       with_lock(requires_new: true) do
         authorize&.call(self)
         next assistant_reply_under_lock!(body, assistant: by, files: files, request: request, metadata: metadata,
@@ -1563,7 +1626,7 @@ module SupportDesk
         ensure_current_turn!(turn) if turn
         ensure_writable!
         apply_reply_policy!(by, request: request)
-        posted = post_agent_message!(body, files: files, by: by, metadata: metadata)
+        posted = post_agent_message!(body, files: files, by: by, metadata: metadata, at: at)
         # A person answering makes every machine proposal on this case out of
         # date — including one they are about to send, which is why the draft
         # being sent says so and is left alone.

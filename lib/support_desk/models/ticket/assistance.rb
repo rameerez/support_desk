@@ -691,10 +691,14 @@ module SupportDesk
       # transaction that created the case (see Ticket.post_opening!), where
       # she is already seated and there is no earlier turn for anybody to
       # have held — so the first turn is the one this message consumes.
-      def post_assistant_opening!(body, files:, assistant:, disclosure: assistant.disclosure_as)
+      #
+      # `metadata:` is the host's (`open!(message_metadata:)`), nested under
+      # "host" like everything a host says about a message of hers.
+      def post_assistant_opening!(body, files:, assistant:, disclosure: assistant.disclosure_as, metadata: {}, at: nil)
         policy = assistant_policy(assistant)
-        stamped = assistant_message_metadata(assistant, policy: policy, turn: assistant_turn, disclosure: disclosure)
-        posted = post_agent_message!(body, files: files, by: (assistant if disclosure.signs?), metadata: stamped)
+        stamped = assistant_message_metadata(assistant, policy: policy, turn: assistant_turn, disclosure: disclosure,
+                                                        host: metadata.to_h)
+        posted = post_agent_message!(body, files: files, by: (assistant if disclosure.signs?), metadata: stamped, at: at)
         update_columns(assistant_turns_count: 1)
         posted
       end

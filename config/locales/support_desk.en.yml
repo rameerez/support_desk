@@ -70,6 +70,7 @@ en:
       closed: "Closed"
     channels:
       in_app: "in app"
+      chat: "chat"
       email: "email"
       intercom: "Intercom"
       api: "API"

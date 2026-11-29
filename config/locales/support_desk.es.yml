@@ -84,6 +84,7 @@ es:
       closed: "Cerrado"
     channels:
       in_app: "en la app"
+      chat: "chat"
       email: "correo"
       intercom: "Intercom"
       api: "API"
