@@ -645,7 +645,7 @@ module SupportDesk
       # Say it to the requester. The caller holds the lock and has already
       # decided she may.
       def speak!(body, assistant, policy:, turn:, files:, confidence:, sources:, metadata:, request:,
-                 disclosure: assistant.disclosure_as)
+                 disclosure: assistant.disclosure_as, at: nil)
         notice = (post_disclosure_notice!(assistant, disclosure) if disclosure.notice? && !disclosure_posted?(assistant, disclosure))
         apply_reply_policy!(assistant, request: request)
 
@@ -655,7 +655,7 @@ module SupportDesk
         # `author: nil` in the nameless modes, so chats prints no signature
         # and the requester sees the desk — while the metadata above still
         # says exactly what wrote it, for staff, for export and for audit.
-        posted = post_agent_message!(body, files: files, by: (assistant if disclosure.signs?), metadata: stamped)
+        posted = post_agent_message!(body, files: files, by: (assistant if disclosure.signs?), metadata: stamped, at: at)
         pin_before!(notice, posted) if notice
         record_registration!(posted)
         update_columns(assistant_turns_count: assistant_turns_count.to_i + 1)

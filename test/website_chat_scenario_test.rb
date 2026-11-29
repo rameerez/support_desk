@@ -68,7 +68,7 @@ class WebsiteChatScenarioTest < ActiveSupport::TestCase
       assert_equal first.id, ticket.last_requester_message_id
       assert_predicate ticket, :unassigned?
 
-      # The same frame again (a retried send) is one message.
+      # The same frame again (a retried send) is one message: the connector looks the id up.
       land(@visitor, "Do you ship to Portugal?", id: "f-1")
       assert_equal 1, ticket.messages.where(kind: "text").count
 

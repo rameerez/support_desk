@@ -101,7 +101,8 @@ class MessageProvenanceOptionsTest < ActiveSupport::TestCase
                                        message_at: sent)
 
     first = ticket.conversation.messages.where(kind: "text").first
-    assert_equal({ "external_id" => "<first@mail>", "via" => "email" }, first.metadata["support_desk"])
+    assert_equal({ "external_id" => "<first@mail>", "via" => "email" }, first.metadata["support_desk"].except("received_at"))
+    assert_predicate first.metadata.dig("support_desk", "received_at"), :present?
     assert_equal sent, first.created_at
     assert_equal first.id, ticket.last_requester_message_id
   end

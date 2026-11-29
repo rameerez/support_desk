@@ -21,13 +21,16 @@ Every addition is opt-in: with the configuration you have, nothing changes.
   none, the channel the case opened through while they have written
   nothing).
 - **Message provenance on every post.** `post_requester_message!` takes
-  `metadata:` (merged into the message's; `via:` and `external_id:` win
-  inside `"support_desk"`), `at:` (when it was written, for imported
-  history; the clocks read it) and `author:` (somebody else writing on the
+  `metadata:` (merged into the message's; a `via:` or `external_id:` passed
+  wins inside `"support_desk"`, `via: :in_app` included), `at:` (when it was
+  written, for imported history; the clocks read it, the message is stamped
+  `received_at`, and one older than the desk's last answer leaves the case
+  awaiting the requester) and `author:` (somebody else writing on the
   requester's side, who stays the sender). `post_agent_message!` takes
   `at:`. `Ticket.open!` and `open_or_reply!` take `message_metadata:` and
   `message_at:` for the message they post, whoever posts it and whether the
-  case is new or reused; on the assistant's message a host's metadata is
+  case is new or reused; `external_id:` is recorded, not enforced, so
+  de-duplicating a retried send is the caller's; on the assistant's message a host's metadata is
   nested under `"host"`, as on `respond!`. A host that prepended a module to
   pass these can delete it.
 - **Guests, as a contract.** A class other than `config.requester_class`

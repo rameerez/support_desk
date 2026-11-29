@@ -467,10 +467,14 @@ SupportDesk::Ticket.open!(requester: alice, message: body, via: :email,
                           message_at: mail.date)
 ```
 
-`metadata:` is merged into the message's (string keys; `via:` and
-`external_id:` win inside `"support_desk"`). `at:` dates the message, and
-the clocks read that date like any other message's, so history brought over
-with its original times keeps them. `author:` signs a message somebody else
+`metadata:` is merged into the message's (string keys; a `via:` or an
+`external_id:` you pass wins inside `"support_desk"`, `via: :in_app`
+included). `at:` dates the message, and the clocks read that date like any
+other message's, so history brought over with its original times keeps
+them. A requester message posted with `at:` is also stamped
+`"received_at"` (when it landed), and one written before the desk's last
+answer leaves the case answered: importing history never puts a case back
+in the queue. `author:` signs a message somebody else
 wrote on the requester's side of the thread (a colleague they copied on a
 mail): the requester stays the sender, which is what makes it their word.
 `open!` takes the same two for the message it posts, as `message_metadata:`
@@ -910,8 +914,11 @@ SupportDesk::Ticket.opened_via(:chat).open    # the chat cases in the queue
 ticket.requester_channel                      # => :chat, until they write through something else
 ```
 
-`external_id:` is the widget's own id for the message, so a retried send is
-one message. `requester_channel` is where the requester last wrote from: a
+`external_id:` is the widget's own id for the message, kept on it so your
+connector can tell a retried send from a new one: look the id up before you
+post, under the case's lock (`ticket.with_lock`). The gem records it and
+does not enforce it: posting the same id twice is two messages.
+`requester_channel` is where the requester last wrote from: a
 visitor who starts in the chat and answers the notification from their
 inbox is, from that message on, somebody who writes by mail.
 

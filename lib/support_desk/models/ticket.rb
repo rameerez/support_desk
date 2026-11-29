@@ -1356,6 +1356,11 @@ module SupportDesk
       end
       return self unless event
 
+      # The conversation loaded above holds its own copy of this case, read
+      # while it was still the old requester's, and chats asks THAT copy
+      # whether the thread takes messages. Dropped, so this instance is
+      # usable as returned.
+      association(:conversation).reset
       SupportDesk.emit_after_commit(:requester_changed, self, from: from, to: to, by: actor)
       self
     end
@@ -1518,12 +1523,16 @@ module SupportDesk
     # line came in through, and an importer can tell the message it already
     # brought over from the one it has not. `:in_app` is where every message
     # comes from unless somebody says otherwise, so it is never stamped.
+    # `external_id:` is recorded, not enforced: posting the same one twice is
+    # two messages, and telling a retry from a new message is the caller's.
     #
     # `metadata:` is whatever else the channel knows about the message,
     # merged into the message's own (string keys; `via:` and `external_id:`
     # win inside "support_desk"). `at:` is when it was written, for history
     # brought over with its original times — the clocks read it like any
-    # other message's. `author:` signs a message somebody else wrote on the
+    # other message's, the message is stamped `received_at` (when it
+    # landed), and one older than the desk's last answer leaves the case
+    # answered. `author:` signs a message somebody else wrote on the
     # requester's side of the thread (a colleague they copied on a mail):
     # the requester stays the sender, which is what makes it theirs.
     #
@@ -1533,7 +1542,14 @@ module SupportDesk
       provenance = { "via" => (via.to_s unless via.nil? || via.to_sym == :in_app),
                      "external_id" => external_id&.to_s }.compact
       metadata = metadata.to_h.deep_stringify_keys
-      provenance = metadata["support_desk"].to_h.merge(provenance)
+      # A `via:` that was said wins over the metadata's own, `:in_app`
+      # included — and `:in_app` is said by carrying no stamp.
+      theirs = metadata["support_desk"].to_h
+      theirs = theirs.except("via") unless via.nil?
+      provenance = theirs.merge(provenance)
+      # Dated by the caller: say when it actually landed, which is what lets
+      # the clocks tell history from a live message (see #answered_since?).
+      provenance["received_at"] = Time.current.utc.iso8601 if at
       metadata = metadata.merge("support_desk" => provenance).compact_blank
       return requester.message!(conversation, body, files: files) if metadata.empty? && at.nil? && author.nil?
 
@@ -1690,7 +1706,8 @@ module SupportDesk
       with_lock(requires_new: true) do
         authorize&.call(self)
         next assistant_reply_under_lock!(body, assistant: by, files: files, request: request, metadata: metadata,
-                                               turn: turn, outreach: outreach, disclosure: disclosure) if SupportDesk.ai_actor?(by)
+                                               turn: turn, outreach: outreach, disclosure: disclosure,
+                                               at: at) if SupportDesk.ai_actor?(by)
 
         # Fold committed inputs before a human answer too. A delayed callback
         # must not later turn an already-answered question back into work.
@@ -1715,7 +1732,8 @@ module SupportDesk
     # `reply!` by the assistant: her full rules, under the lock the caller
     # already holds. Everything here is also what `respond!` runs — this is
     # the path for a host that decided to answer rather than ask policy.
-    def assistant_reply_under_lock!(body, assistant:, files:, request:, metadata:, turn:, outreach: false, disclosure: nil)
+    def assistant_reply_under_lock!(body, assistant:, files:, request:, metadata:, turn:, outreach: false, disclosure: nil,
+                                    at: nil)
       assistant = resolve_assistant!(assistant)
       shown = assistant.disclosure_as(disclosure)
       # Private outreach supplies a token only after acquiring both locks;
@@ -1734,7 +1752,7 @@ module SupportDesk
       raise AssistantNotAllowed.new(policy, verb: :max_turns) if left&.zero?
 
       speak!(body, assistant, policy: policy, turn: turn, files: files, confidence: nil, sources: [],
-                              metadata: metadata, request: request, disclosure: shown)
+                              metadata: metadata, request: request, disclosure: shown, at: at)
     end
 
     def apply_reply_policy!(actor, request: nil)
@@ -1900,7 +1918,7 @@ module SupportDesk
       assign_attributes(attributes)
       self.awaiting = if closed?
         "none"
-      elsif role == :requester
+      elsif role == :requester && !answered_since?(message)
         "agent"
       else
         awaiting_from_clocks
@@ -2070,6 +2088,17 @@ module SupportDesk
         update!(assignee: nil)
       end
       false
+    end
+
+    # Whether this is history the desk has already answered: a message
+    # posted with `at:` (stamped `received_at`) and written before the desk
+    # last spoke. It must not put the case back in the queue. A LIVE message
+    # with an earlier timestamp is the opposite — a late commit nobody saw
+    # when they answered — and still makes it the desk's turn.
+    def answered_since?(message)
+      return false if message.metadata.to_h.dig("support_desk", "received_at").blank?
+
+      last_agent_message_at.present? && message.created_at < last_agent_message_at
     end
 
     def awaiting_from_clocks
