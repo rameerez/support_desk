@@ -208,6 +208,15 @@ module SupportDesk
     # query between them rather than one each. SupportDesk::Current.owner's
     # desk, like everything else that names a desk by key.
     def support_desk_record(desk_key = :default)
+      support_desk_by_key(desk_key)
+    end
+
+    # The lookup behind `support_desk_record`, under a name nothing else
+    # defines. A console page's view also carries the CONSOLE's
+    # `support_desk_record` (the desk being worked: no arguments, and it wins
+    # there), so the helpers below ask through this one — or the launcher in
+    # a layout the console shares would raise on every console page.
+    def support_desk_by_key(desk_key = :default) # :nodoc:
       key = desk_key.to_s
       @support_desk_records ||= {}
       @support_desk_records[key] ||= begin
@@ -219,7 +228,7 @@ module SupportDesk
     # The settings that desk works under — its own, when
     # `config.desk_settings` gives it some — without creating it either.
     def support_desk_config(desk_key = :default)
-      support_desk_record(desk_key).config
+      support_desk_by_key(desk_key).config
     end
 
     # The desk's face. Once the desk has a row it is just another chats
@@ -228,7 +237,7 @@ module SupportDesk
     #
     # It never CREATES the desk — see support_desk_record.
     def support_desk_avatar(desk_key = :default, css_class: "chats-avatar")
-      desk = support_desk_record(desk_key)
+      desk = support_desk_by_key(desk_key)
       return chats_messager_avatar(desk, css_class: css_class) if desk.persisted?
 
       name = support_desk_config(desk_key).name
@@ -246,7 +255,7 @@ module SupportDesk
     # written to us rather than of the account. Renders nothing if a host
     # ever declares its desk unverified.
     def support_desk_badge(desk_key = :default)
-      chats_verified_badge(support_desk_record(desk_key))
+      chats_verified_badge(support_desk_by_key(desk_key))
     end
 
     # Where a case is read and answered: its chats conversation, or the
