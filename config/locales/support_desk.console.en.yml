@@ -112,6 +112,7 @@ en:
           reopened: "Reopened"
           topic_changed: "Topic changed"
           subject_attached: "Subject attached"
+          requester_changed: "Requester changed"
           note: "Internal note"
       actions:
         back: "Back to the queue"

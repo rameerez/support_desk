@@ -22,7 +22,7 @@ module SupportDesk
       opened assigned handed_off released drop_in closed reopened topic_changed subject_attached note
       snoozed woken escalated channel_added email_bounced email_unverified rated tagged
       human_requested assistant_paused assistant_resumed draft_sent draft_rejected assistant_withheld
-      assistant_turn draft_proposed
+      assistant_turn draft_proposed requester_changed
     ].freeze
 
     # The kinds that say "something is now owed", not "something happened".
@@ -35,7 +35,7 @@ module SupportDesk
     # discarded.
     INTERNAL_KINDS = %w[
       note drop_in assistant_paused assistant_resumed draft_sent draft_rejected assistant_withheld
-      assistant_turn draft_proposed
+      assistant_turn draft_proposed requester_changed
     ].freeze
 
     belongs_to :ticket, class_name: "SupportDesk::Ticket", inverse_of: :events

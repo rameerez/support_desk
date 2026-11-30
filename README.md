@@ -33,7 +33,7 @@ What "AI-native" means here, concretely:
 - **Disclosure is your explicit choice**, and the record tells the truth in every mode.
 - **Context as data.** `ticket.brief` and `ticket.transcript` — facts, roles, `may` / `may_not` — for any provider.
 
-**Contents:** [Example](#-example) · [Quickstart](#quickstart) · [Configuration reference](#configuration-reference) · [Topics](#topics) · [Model macros](#the-model-macros) · [Tickets](#tickets) · [Queues and presenters](#queues-and-presenters) · [The requester experience](#the-requester-experience) · [The agent console](#the-agent-console) · [Writing first](#writing-first) · [Assistants](#-assistants) · [The wizard](#the-wizard) · [Events](#events) · [Errors](#errors) · [Locales](#locales) · [Doctor](#doctor) · [Compatibility](#compatibility) · [Testing](#testing) · [Module-level API](#module-level-api)
+**Contents:** [Example](#-example) · [Quickstart](#quickstart) · [Configuration reference](#configuration-reference) · [Topics](#topics) · [Model macros](#the-model-macros) · [Tickets](#tickets) · [Queues and presenters](#queues-and-presenters) · [The requester experience](#the-requester-experience) · [The agent console](#the-agent-console) · [Website chat and guests](#website-chat-and-guests) · [Writing first](#writing-first) · [Assistants](#-assistants) · [The wizard](#the-wizard) · [Events](#events) · [Errors](#errors) · [Locales](#locales) · [Doctor](#doctor) · [Compatibility](#compatibility) · [Testing](#testing) · [Module-level API](#module-level-api)
 
 ## 👨‍💻 Example
 
@@ -146,7 +146,7 @@ configuration mistake is a boot failure, never a 3 a.m. `NoMethodError`.
 
 | setting | default | what it decides |
 |---|---|---|
-| `requester_class` | `"User"` | the model with `has_support_tickets`; it must also be a chats messager |
+| `requester_class` | `"User"` | the model with `has_support_tickets` that the engine's screens are for; it must also be a chats messager. Other models may declare the macro too (see [Guests](#guests)) |
 | `parent_controller` | `"::ApplicationController"` | what the requester-facing engine inherits: your layout, auth, helpers, locale |
 | `console_parent_controller` | your admin's base controller | what the mounted `ConsoleEngine` and the generated console inherit |
 | `current_requester_method` | `:current_user` | how the engine finds the person asking |
@@ -187,14 +187,14 @@ SupportDesk.desk(:billing)  # another one (nil if nobody configured it)
 | `topics do … end` | `other` only | the topic tree (see [Topics](#topics)) |
 | `reply_policy` | `:anyone` | `:anyone` (a drop-in posts, signed; an unheld case is taken by whoever answers) · `:take_over` (replying reassigns) · `:assignee_only` (raises `NotAllowed`) |
 | `announce_assignments` | `:first_only` | `:first_only` ("Lucía is taking care of your request" once) · `:always` (hand-offs too) · `:never` |
-| `closed_tickets` | `:reopen_on_reply` | `:reopen_on_reply` (a requester writing reopens the case) · `:locked` (composer replaced by a notice) |
+| `closed_tickets` | `:reopen_on_reply` | `:reopen_on_reply` (a requester writing reopens the case) · `:locked` (composer replaced by a notice), or `->(ticket) { … }` returning one of them (see [One rule per case](#one-rule-per-case)) |
 | `reply_within` | `24.hours` | the SLA breach threshold **and** the promise the requester reads, said in the unit you write it in (`72.hours` reads "72 hours") |
 | `at_risk_after` | `4.hours` | when a waiting case starts showing as at risk |
 | `open_rate_limit` | `{ to: 5, within: 1.hour }` | how often one requester may **ask**; `nil` disables. Counts only cases the requester opened |
 | `max_open_tickets` | `5` | how many cases one requester may have open; `nil` disables. Same rule |
 | `inbox_entry` | `:always` | when the desk shows in an inbox with no cases yet: `:always` · `:when_tickets` · `:never` |
 | `routing` | `:manual` | new cases are unassigned and the first "take" wins (`:round_robin` / `:least_loaded` are reserved and refused until they ship) |
-| `mirror_replies_by_email` | `:when_away` | reserved for the email channel: `:always` · `:when_away` · `:never` |
+| `mirror_replies_by_email` | `:when_away` | whether the desk's replies are also mailed: `:always` · `:when_away` · `:never`, or `->(ticket) { … }` returning one of them. The gem sends no mail: your mirror reads `ticket.mirror_replies_by_email` (see [One rule per case](#one-rule-per-case)) |
 | `auto_close_after` | `nil` | reserved for the sweep job: a duration after which an answered case closes itself |
 | `opening_line` | `nil` | the system line a requester-opened thread starts with (see [Writing first](#writing-first)) |
 | `opening_line_from_support` | the gem's I18n copy | the same line for a case the desk opened |
@@ -331,9 +331,9 @@ and point a free-form one at the record it turned out to be about
 
 ## The model macros
 
-### `has_support_tickets(desk: :default, as: nil, if: nil)`
+### `has_support_tickets(desk: :default, as: nil, if: nil, dependent: :restrict_with_error)`
 
-Adds six methods to whoever asks for help:
+Adds seven methods to whoever asks for help:
 
 | method | what it does |
 |---|---|
@@ -343,8 +343,13 @@ Adds six methods to whoever asks for help:
 | `support_desk` | the desk record their tickets go to |
 | `awaiting_support_reply?` | is the desk holding any of their questions? |
 | `unread_support_count` | for a nav badge, counted against the chats read horizon |
+| `transfer_support_tickets_to!(other, by: :system)` | gives every case they have to somebody else: the guest who signed up (see [Guests](#guests)) |
 
 `if:` is a method name or a callable, and it is a **write** rule rather than a screen rule. `has_support_tickets if: :kept?` means a closed account can neither ask nor be written to, on every path — while its history stays readable, its cases stay in the queue, and agents can still take notes on them and close them.
+
+`dependent:` is what destroying the record does to its cases: `:restrict_with_error` (the default: `destroy` returns false while they have any), `:restrict_with_exception`, or `:destroy` (the cases go with them, transcripts included). Anything else is a boot failure. [Deleting a guest](#deleting-a-guest) says which to pick.
+
+More than one model can declare it. `config.requester_class` names the one the engine's screens are for; a [guest](#guests) is a second class with the same macro.
 
 ### `supportable(topic:, candidates: nil, one_open_ticket: true)`
 
@@ -395,9 +400,13 @@ More of what a ticket knows:
 
 ```ruby
 ticket.opened_by  ticket.opened_by_requester?  ticket.opened_by_support?   # who wrote first
-ticket.opened_via          # :in_app | :email | :intercom | :api
-ticket.channels            # every channel the case can be answered through
-ticket.channels_summary    # "in app · email", in the reader's language
+ticket.opened_via          # :in_app | :chat | :email | :intercom | :api
+ticket.channels            # the channels of the case: today, the one it was opened through
+ticket.channels_summary    # "chat", in the reader's language
+ticket.requester_channel   # the channel the requester last wrote through (their latest message's stamp)
+ticket.reopens_on_reply?   # the desk's `closed_tickets`, asked about this case
+ticket.mirror_replies_by_email   # :always | :when_away | :never for this case; :never with nobody to mail
+ticket.requester_email     # the requester's `email`, or nil — they don't have to have one
 ticket.requester  ticket.assignee  ticket.desk  ticket.conversation  ticket.messages
 ticket.assigned_to?(lucia)  ticket.about?(order)  ticket.reopened?  ticket.unassigned?
 ticket.assignments         # the history of who held it; .open for the current seat
@@ -409,6 +418,8 @@ ticket.notification_title  # "Support · new message" — safe for a lock screen
 ticket.notification_body   # the label — for an authenticated feed
 ticket.register!(message)  # fold a chats message into the clocks by hand (imports); idempotent, and what the chats subscriber calls
 ticket.post_requester_message!("…", via: :email, external_id: "<id@mail>")   # as the requester, with provenance
+ticket.post_agent_message!("…", by: lucia, at: sent_at, metadata: { … })      # as the desk, for an answer given somewhere else
+ticket.change_requester!(to: alice, by: :system)   # the case is somebody else's now (see Guests)
 ticket.desk_config         # this desk's slice of the configuration
 
 SupportDesk::Ticket.find_by_reference!("t-ab12cd")      # forgives case, the prefix and Crockford lookalikes (O→0, I/L→1)
@@ -421,7 +432,7 @@ An **assignment** row records `agent`, `assigned_by`, `reason` (`taken`
 `opened`), `note`, `assigned_at`, `released_at` and `release_reason`
 (`handed_off` `released` `shift_end` `closed` `escalated`). An **event** row
 has a `kind` (`opened` `assigned` `handed_off` `released` `drop_in` `closed`
-`reopened` `topic_changed` `subject_attached` `note` `escalated`
+`reopened` `topic_changed` `subject_attached` `requester_changed` `note` `escalated`
 `human_requested` `assistant_paused` `assistant_resumed` `draft_sent`
 `draft_rejected` `assistant_withheld` — plus kinds reserved for later
 releases), an `actor` and a `payload`, and is read-only once written. Two
@@ -440,6 +451,38 @@ or sent through an API. Without one, they are what they always were.
 channel connector calls. `via:` and `external_id:` ride on the message as
 `metadata["support_desk"]` (`:in_app` is the default and is never stamped);
 a case opened with `open!(via: :email)` stamps its first message too.
+
+Three more options are for what a connector knows and the app's own screens
+never do:
+
+```ruby
+ticket.post_requester_message!(body, via: :email, external_id: mail.message_id,
+                               metadata: { "connector" => { "thread" => thread_id } },   # merged into the message's own
+                               at: mail.date,                                            # when it was really written
+                               author: copied_colleague)                                 # somebody else, on the requester's side
+ticket.post_agent_message!(body, by: lucia, at: mail.date,
+                           metadata: { "support_desk" => { "via" => "email", "external_id" => mail.message_id } })
+SupportDesk::Ticket.open!(requester: alice, message: body, via: :email,
+                          message_metadata: { "support_desk" => { "external_id" => mail.message_id } },
+                          message_at: mail.date)
+```
+
+`metadata:` is merged into the message's (string keys; a `via:` or an
+`external_id:` you pass wins inside `"support_desk"`, `via: :in_app`
+included). `at:` dates the message, and the clocks read that date like any
+other message's, so history brought over with its original times keeps
+them. A requester message posted with `at:` is also stamped
+`"received_at"` (when it landed), and one written before the desk's last
+answer leaves the case answered: importing history never puts a case back
+in the queue. `author:` signs a message somebody else
+wrote on the requester's side of the thread (a colleague they copied on a
+mail): the requester stays the sender, which is what makes it their word.
+`open!` takes the same two for the message it posts, as `message_metadata:`
+and `message_at:` (`metadata:` there is the case's own); when the assistant
+writes that message, a host's metadata is nested under `"host"`, as on
+`respond!`. Neither posting verb registers the message: chats' subscriber
+does after commit, or call `ticket.register!(message)` yourself when you
+need the clocks moved before then.
 
 ### Scopes
 
@@ -841,6 +884,178 @@ route. It takes its layout and authentication from
 
 Generate when you have an admin to put this inside and want the files;
 mount when you don't. They render the same templates either way.
+
+## Website chat and guests
+
+A support desk is not only for people who are signed in. A visitor on your
+marketing site, somebody who wrote to an address: they ask, the desk
+answers, and the case is the same case. The gem ships no widget and sends
+no mail. What it ships is the three things a host needs so that a chat
+connector is forty lines and none of them reach around the gem: a channel
+to say where a case came from, a requester who is nobody yet, and rules
+that can tell the two kinds of requester apart.
+
+### The chat channel
+
+`:chat` is one of `SupportDesk::Ticket::CHANNELS`, next to `:in_app`,
+`:email`, `:intercom` and `:api`: a website chat with a visitor who may be
+anonymous. A channel is provenance, said once on the case and once on each
+message:
+
+```ruby
+ticket  = SupportDesk::Ticket.open!(requester: visitor, via: :chat, title: "Do you ship to Portugal?")
+message = ticket.post_requester_message!("Do you ship to Portugal?", via: :chat, external_id: frame_id)
+ticket.register!(message)    # or let chats' subscriber do it after commit
+
+ticket.opened_via                             # => :chat
+ticket.channels_summary                       # => "chat"
+message.metadata["support_desk"]              # => { "via" => "chat", "external_id" => "…" }
+SupportDesk::Ticket.opened_via(:chat).open    # the chat cases in the queue
+ticket.requester_channel                      # => :chat, until they write through something else
+```
+
+`external_id:` is the widget's own id for the message, kept on it so your
+connector can tell a retried send from a new one: look the id up before you
+post, under the case's lock (`ticket.with_lock`). The gem records it and
+does not enforce it: posting the same id twice is two messages.
+`requester_channel` is where the requester last wrote from: a
+visitor who starts in the chat and answers the notification from their
+inbox is, from that message on, somebody who writes by mail.
+
+Everything else is what every case already is. The desk answers with
+`ticket.reply!`, notes, assigns, hands off and closes; the transcript your
+widget shows is `ticket.messages.where(kind: "text")` (never a note, which
+is an event, and never a system line); and a visitor writing into a case
+the team closed reopens it, unless the desk says otherwise.
+
+### Guests
+
+A guest is a requester who is not your `config.requester_class`: a second
+model with the same two macros.
+
+```ruby
+class Visitor < ApplicationRecord
+  acts_as_messager notifications: false, blockable: false   # a seat in the conversation, and no inbox
+  has_support_tickets dependent: :destroy
+
+  def display_name = name.presence || email.presence        # optional
+end
+
+visitor.ask_support!("Do you ship to Portugal?", via: :chat)
+lucia.open_support_conversation_with!(visitor, "We saw you were stuck on checkout")
+```
+
+`config.requester_class` stays what it was: the model the engine's screens
+and the launcher find with `current_user`. It was never the only class
+that could ask. `SupportDesk.requester_classes` is every class that
+declared the macro, and the console's lookups, the limits, the queue and
+the events treat them all alike. Two requesters of different classes that
+share an id never share a case.
+
+What a guest has to be, and what it does not have to have:
+
+| | |
+|---|---|
+| **a saved record with `acts_as_messager` and `has_support_tickets`** | required. The requester holds a seat in the conversation behind each case |
+| a name | optional. Presenters ask `Chats.display_name_for(requester)`, which tries `display_name`, `name`, `full_name`, `username`, `email` and falls back to "Visitor 42" |
+| `email` | optional. Read in one place, `ticket.requester_email`. With none, `ticket.mirror_replies_by_email` is `:never` whatever the desk says, and its callable is not even asked |
+| `locale` | never read. System lines are written in the locale of whoever caused them (`I18n.locale` when the case is opened or answered), so set it around your connector's call |
+| `support_context` | optional, `{}` by default: what your agents see about them next to the transcript |
+| a session with your app | not needed. The engine's screens are for `requester_class`; a guest reads and writes through your widget and the calls above |
+
+`has_support_tickets if:` works for a guest as for anybody: when it says
+no, they can neither ask nor be written to, and their cases stay readable.
+
+#### Deleting a guest
+
+A case is the desk's record of work done: who answered, how fast, what was
+promised. So the default has not changed. `has_support_tickets` refuses to
+destroy a requester who has cases (`dependent: :restrict_with_error`), and
+nobody loses a year of support history to a `user.destroy` in a console.
+
+For a guest you choose, per class:
+
+- **Erase them:** `has_support_tickets dependent: :destroy`. Their cases go
+  with them, each with its timeline, its assignments, its proposals and the
+  conversation behind it, which is where what they said lives. Right for
+  rows you prune (visitor sessions older than ninety days) and for an
+  erasure request. Nothing of anybody else's is touched.
+- **Keep the record, forget the person:** leave the default, blank the row
+  (name, address, whatever identifies them) and let `if:` say no. The row
+  is the tombstone: the cases stay in the queue and in your metrics, the
+  transcript stays readable, nothing can be written to them again, and
+  `ticket.mirror_replies_by_email` is `:never`.
+
+There is no `dependent: :nullify`. A ticket's requester columns are `NOT
+NULL`, and a case left pointing at a deleted row is one reused id away from
+being somebody else's. The tombstone above is the same outcome without the
+dangling pointer.
+
+#### A guest who signs up
+
+```ruby
+visitor.transfer_support_tickets_to!(user)     # every case they have, in one transaction
+ticket.change_requester!(to: user, by: :system) # or one case
+```
+
+The case stays one case: its reference, status, clocks, timeline and
+conversation. The guest's seat in the conversation is handed to the user
+with its read horizon (chats' `Participant#reseat!`), what the guest wrote
+becomes the user's (a case has one requester, and a transcript whose
+customer side belongs to nobody on the case can't say who is waiting for
+whom), and one `requester_changed` event row records who it was. Open
+cases stay open and closed ones closed; when the user already has an open
+case about the same thing, both stay, and nothing is merged into anything.
+All of a guest's cases move, or none: a seat chats refuses (the user is
+already in that conversation) raises `SupportDesk::NotAllowed` and rolls
+the rest back. Afterwards the guest row has no cases and can be destroyed.
+
+`by:` is an agent or `:system`. The assistant may not say whose case it is.
+
+### One rule per case
+
+Two desk settings are wrong as a blanket once a desk has two kinds of
+requester, so each also takes a callable given the ticket:
+
+```ruby
+# A customer's case comes back when they write; a visitor's chat starts afresh.
+config.closed_tickets = ->(ticket) { ticket.requester.is_a?(Visitor) ? :locked : :reopen_on_reply }
+
+# Customers are mailed every reply. An address a visitor typed into a chat box is one nobody
+# verified: they are mailed only once they have written from it.
+config.mirror_replies_by_email = lambda do |ticket|
+  next :always unless ticket.requester.is_a?(Visitor)
+
+  ticket.requester_channel == :email ? :always : :never
+end
+```
+
+The symbols mean what they always meant, and a callable that answers
+anything else raises `ConfigurationError` where it is asked. Both work from
+`config.desk_settings` too, so a rule can come from a customer's row. Read
+them per case, which is what the gem does everywhere:
+
+```ruby
+ticket.reopens_on_reply?         # false: their next word is a new case (`open!` opens one)
+ticket.mirror_replies_by_email   # :always | :when_away | :never, and :never when there is no address
+```
+
+`desk.config.closed_tickets` and `.mirror_replies_by_email` return the
+setting as written (the callable, if you set one);
+`closed_tickets_for(ticket)` and `mirror_replies_by_email_for(ticket)` are
+the resolved values.
+
+The gem sends no mail, so `mirror_replies_by_email` is the desk's stated
+intent and your mirror is what honours it. What `:when_away` means is your
+mirror's to define (unread after ten minutes, say):
+
+```ruby
+SupportDesk.on(:agent_replied) do |ticket, message|
+  next if ticket.mirror_replies_by_email == :never
+
+  SupportMailer.reply(ticket, message).deliver_later   # to ticket.requester_email
+end
+```
 
 ## Writing first
 
@@ -1783,6 +1998,7 @@ The whole catalogue, with the arguments each subscriber receives:
 | `ticket_assigned` | `ticket, assignment` | take, assign, or (later) routing — not the silent seat a desk-opened case starts with |
 | `ticket_handed_off` | `ticket, assignment, from:, note:` | |
 | `ticket_released` | `ticket, from:, reason:` | |
+| `requester_changed` | `ticket, from:, to:, by:` | the case was given to somebody else on the requester's side (a guest signed up); `from:` is nil when that record is already gone |
 | `ticket_closed` / `ticket_reopened` | `ticket, by:` | `by:` is the requester when their own reply reopened it |
 | `ticket_topic_changed` | `ticket, from:, to:, by:` | |
 | `subject_attached` | `ticket, subject, by:` | |
@@ -1850,6 +2066,16 @@ SupportDesk::Events.replay(horizon: c.horizon, resume: c.resume, batch_size: 500
   c.update!(resume: resume)
 end
 ```
+
+With a desk per customer, a reader per customer names whose rows it wants,
+and the filter is in the query:
+
+```ruby
+SupportDesk::Events.replay(horizon: checkpoint.horizon, owner: account) { |row| Bridge.ingest(row) }
+```
+
+`owner: nil` is the desks with no owner; saying nothing reads everybody's.
+The horizon it returns is the same transaction id either way.
 
 Call it outside a transaction. On SQLite and MySQL it raises
 `ConfigurationError`; the columns are PostgreSQL only.

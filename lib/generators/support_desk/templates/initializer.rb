@@ -10,6 +10,11 @@ SupportDesk.configure do |config|
   # seat in the conversation behind every one of their tickets.
   #
   # Default: "User"
+  #
+  # This is the model the engine's screens and the launcher are for. Other
+  # models may declare `has_support_tickets` too — a guest, a website
+  # visitor — and ask through your own code (README, "Website chat and
+  # guests").
   config.requester_class = "User"
 
   # The agent pool: who gets notified while a ticket is unassigned, who
@@ -157,6 +162,8 @@ SupportDesk.configure do |config|
   # What a requester writing into a closed ticket does:
   #   :reopen_on_reply  the case comes back (no wall, no dead end)
   #   :locked           the composer is replaced by a notice
+  # or ->(ticket) { … } returning one of them, for a desk that treats one
+  # kind of requester differently from another.
   #
   # config.closed_tickets = :reopen_on_reply
   #

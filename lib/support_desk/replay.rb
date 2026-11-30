@@ -17,7 +17,11 @@ module SupportDesk
     # strings: the range's fixed end, and the last row handled.
     RESUME_KEYS = %w[until xact_id position].freeze
 
-    def initialize(horizon:, resume: nil, batch_size: 500)
+    # `owner:` left unsaid: every owner's rows, and the ownerless ones.
+    EVERY_OWNER = Object.new.freeze
+
+    def initialize(horizon:, resume: nil, batch_size: 500, owner: EVERY_OWNER)
+      @owner = owner
       @horizon = Integer(horizon || 0)
       @resume = resume&.to_h&.transform_keys(&:to_s)
       @batch_size = Integer(batch_size)
@@ -54,7 +58,7 @@ module SupportDesk
       upper
     end
 
-    attr_reader :horizon, :resume, :batch_size
+    attr_reader :horizon, :resume, :batch_size, :owner
 
     # A resumed range keeps the end it was started with. Recomputing it
     # would move the goalposts mid-range — harmless for completeness, but
@@ -87,6 +91,9 @@ module SupportDesk
     def page_of(model, upper, after)
       table = model.quoted_table_name
       scope = model.where("#{table}.xact_id >= ? AND #{table}.xact_id < ?", horizon, upper)
+      # One owner's desks only, decided in the query: a reader per owner then
+      # pages through its own rows instead of everybody's.
+      scope = scope.where(ticket_id: Ticket.owned_by(owner).select(:id)) unless owner.equal?(EVERY_OWNER)
       scope = scope.where("(#{table}.xact_id, #{table}.position) > (?, ?)", *after) if after
       scope.order(:xact_id, :position).limit(batch_size).to_a
     end

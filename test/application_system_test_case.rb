@@ -33,3 +33,26 @@ module RetryDetachedNodes
   end
 end
 Capybara::Selenium::Driver.prepend(RetryDetachedNodes)
+
+# Chrome 158 refuses the wildcard Capybara 3.40 ends every example with
+# (`Storage.clearDataForOrigin` with `origin: "*"`: "invalid argument: * is
+# not a valid URL"). The reset then raises, the example errors, and nothing
+# is cleared — so one example's cookies leak into the next.
+#
+# The same clearing, said the way Chrome still takes it: every cookie through
+# `Network.clearBrowserCookies`, and the rest of what Capybara asked for
+# (local storage, unless a driver option says to keep it) for the one origin
+# these tests ever visit, the Capybara server's.
+module ResetChromeWithoutWildcardOrigin
+  private
+
+  def execute_cdp(cmd, params = {})
+    return super unless cmd == "Storage.clearDataForOrigin" && params[:origin] == "*"
+
+    super("Network.clearBrowserCookies")
+    types = params[:storageTypes].to_s.split(",") - [ "cookies" ]
+    origin = Capybara.app_host || Capybara.current_session.server&.base_url
+    super(cmd, origin: origin, storageTypes: types.join(",")) if origin && types.any?
+  end
+end
+Capybara::Selenium::Driver::ChromeDriver.prepend(ResetChromeWithoutWildcardOrigin)

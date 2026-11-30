@@ -4,6 +4,79 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+A website chat on the desk, and requesters who are nobody yet. No migration.
+Every addition is opt-in: with the configuration you have, nothing changes.
+
+### Added
+
+- **A `:chat` channel.** `Ticket::CHANNELS` is now `in_app chat email
+  intercom api`: a website chat with a visitor who may be anonymous.
+  `open!(via: :chat)`, `ask_support!(…, via: :chat)` and
+  `post_requester_message!(…, via: :chat)` stamp it, `Ticket.opened_via(:chat)`
+  finds it, and both locales name it (`support_desk.channels.chat`).
+- **`Ticket#requester_channel`**: the channel the requester last wrote
+  through (their latest message's `via` stamp, `:in_app` for a message with
+  none, the channel the case opened through while they have written
+  nothing).
+- **Message provenance on every post.** `post_requester_message!` takes
+  `metadata:` (merged into the message's; a `via:` or `external_id:` passed
+  wins inside `"support_desk"`, `via: :in_app` included), `at:` (when it was
+  written, for imported history; the clocks read it, the message is stamped
+  `received_at`, and one older than the desk's last answer leaves the case
+  awaiting the requester) and `author:` (somebody else writing on the
+  requester's side, who stays the sender). `post_agent_message!` takes
+  `at:`. `Ticket.open!` and `open_or_reply!` take `message_metadata:` and
+  `message_at:` for the message they post, whoever posts it and whether the
+  case is new or reused; `external_id:` is recorded, not enforced, so
+  de-duplicating a retried send is the caller's; on the assistant's message a host's metadata is
+  nested under `"host"`, as on `respond!`. A host that prepended a module to
+  pass these can delete it.
+- **Guests, as a contract.** A class other than `config.requester_class`
+  that declares `has_support_tickets` (and `acts_as_messager`) is a
+  requester like any other; the README's "Website chat and guests" says what
+  it must be and what it does not have to have (a name, an `email`, a
+  locale), and the suite runs every path against a dummy `Visitor` with
+  none of them.
+- **`has_support_tickets dependent:`**: `:restrict_with_error` (the default,
+  as before), `:restrict_with_exception`, or `:destroy`, which erases a
+  requester's cases with them: timeline, assignments, proposals and the
+  conversation behind each. Anything else is a `ConfigurationError` at boot.
+  `support_desk_requester_options` gains the `:dependent` key.
+- **A guest who signs up.** `ticket.change_requester!(to:, by:)` and
+  `requester.transfer_support_tickets_to!(other, by: :system)` give a case,
+  or all of somebody's cases in one transaction, to another requester: the
+  conversation seat is reseated (chats' `Participant#reseat!`), what the old
+  requester wrote becomes the new one's, and one `requester_changed` event
+  row (internal, not in the requester's export) records who it was. A new
+  `:requester_changed` event (`ticket, from:, to:, by:`) and an event kind of
+  the same name, labelled in both console locales.
+- **One rule per case.** `closed_tickets` and `mirror_replies_by_email` also
+  take a callable given the ticket and returning one of their modes, from
+  the initializer or from `config.desk_settings`. `Ticket#reopens_on_reply?`
+  and `Ticket#mirror_replies_by_email` are the answers for one case
+  (`DeskConfiguration#closed_tickets_for(ticket)` and
+  `#mirror_replies_by_email_for(ticket)` underneath); the gem reads the
+  first everywhere it read `desk_config.closed_tickets`.
+  `Ticket#mirror_replies_by_email` is `:never` whenever
+  `Ticket#requester_email` is blank, so a mirror that asks it never mails a
+  requester with no address. A callable that answers anything else raises
+  `ConfigurationError` where it is asked.
+- **`SupportDesk::Events.replay(owner:)`** reads one owner's desks only
+  (`owner: nil`: the ownerless ones), filtered in the query. Without it,
+  every row, as before.
+
+### Changed
+
+- `desk_config.closed_tickets` and `desk_config.mirror_replies_by_email`
+  return the setting as written, which is the callable for a host that set
+  one. Code that compares them to a symbol keeps working until it does; then
+  it should ask the ticket.
+- The comment on `Ticket#channels` no longer says the email channel "adds to
+  this list in 0.2": the method returns the channel the case was opened
+  through, and says so.
+
 ## [0.7.0] - 2026-11-03
 
 ### Added
