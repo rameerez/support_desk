@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`support_launcher` on a console page.** In a layout the app and the
+  console share, every console page raised `ArgumentError (given 1, expected
+  0)`: the launcher read its desk through the `support_desk_record(key)`
+  helper, and on a console page that name is the console's own
+  `support_desk_record` (the desk being worked, no arguments).
+  `support_desk_config`, `support_desk_avatar` and `support_desk_badge` now
+  look the desk up under a name nothing else defines. Both
+  `support_desk_record`s are what they were.
+
 ## [0.7.0] - 2026-11-03
 
 ### Added
